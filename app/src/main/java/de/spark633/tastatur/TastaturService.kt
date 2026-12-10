@@ -997,8 +997,50 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         lastCorrection = null
         autoSpacePending = false
         forgetDeleted(false)
+        if (text.length == 1 && fixSmiley(text)) return
         if (text.length == 1 && autoPair(text[0])) return
         ic.commitText(text, 1)
+    }
+
+    /** Doppelpunkt/Semikolon wurde nach einem Vorschlag ans Wort gezogen (kann ein Smiley werden). */
+    private var smileyColon = false
+    /** Gerade zu „Wort :3“ umgebaut (bei weiteren Ziffern/Buchstaben wieder zurück: „Zeit: 30“). */
+    private var smileyFix = false
+
+    /**
+     * „Hallo“ (Vorschlag) + „:“ + „3“ ergäbe „Hallo: 3“. Folgt auf den Doppelpunkt ein Smiley-Zeichen,
+     * gehört er doch zum Smiley: „Hallo :3“. true = erledigt.
+     */
+    private fun fixSmiley(text: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val c = text[0]
+        if (smileyFix) {
+            smileyFix = false
+            // „Zeit :3“ + „0“ → doch „Zeit: 30“
+            if (c.isLetterOrDigit()) {
+                val b = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
+                if (b.length == 3 && b[0] == ' ' && b[1] in ":;") {
+                    ic.beginBatchEdit()
+                    ic.deleteSurroundingText(3, 0)
+                    ic.commitText("${b[1]} ${b[2]}$text", 1)
+                    ic.endBatchEdit()
+                    return true
+                }
+            }
+            return false
+        }
+        if (!smileyColon) return false
+        smileyColon = false
+        if (c !in SMILEY_TAIL) return false
+        val b = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        if (b.length != 2 || b[0] !in ":;" || b[1] != ' ') return false
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(2, 0)
+        ic.commitText(" ${b[0]}$text", 1)
+        ic.endBatchEdit()
+        autoSpacePending = false
+        smileyFix = true
+        return true
     }
 
     /**
@@ -1074,6 +1116,9 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     private fun onPunctuation(p: String) {
         val ic = currentInputConnection ?: return
+        // Vorschlags-Leerzeichen vor : oder ; zurückgezogen: könnte ein Smiley werden (:3, ;))
+        smileyColon = suggestionSpace && (p == ":" || p == ";")
+        smileyFix = false
         pullBackSuggestionSpace()
         var afterPunct = false
         // "?" direkt nach "!" : das automatische Leerzeichen wieder entfernen
@@ -1235,6 +1280,8 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     override fun onDelete() {
         own()
+        smileyColon = false
+        smileyFix = false
         suggestionSpace = false
         if (activeStyle != null && styledPieces.isNotEmpty() && styledWordIntact()) {
             // Letzten formatierten Buchstaben samt Strichen/Akzenten löschen
@@ -1331,6 +1378,8 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     override fun onEnter() {
         own()
+        smileyColon = false
+        smileyFix = false
         saveEmail()
         val ic = currentInputConnection ?: return
         suggestionSpace = false
@@ -1353,6 +1402,8 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     override fun onSpace() {
         own()
+        smileyColon = false
+        smileyFix = false
         val ic = currentInputConnection ?: return
         suggestionSpace = false
         captureReplacedSelection()
@@ -1754,6 +1805,8 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
     companion object {
         private const val PUNCTUATION = ".,!?;:"
         private const val CHUNK_STOPS = "/\\"
+        /** Zeichen, die nach : oder ; einen Smiley ergeben (keine Buchstaben: „Hinweis: Das“ bleibt). */
+        private const val SMILEY_TAIL = "3)(/\\|*[]'^-"
         /** Klammern, die automatisch geschlossen werden (( kommt evtl. später wieder raus). */
         private val BRACKET_PAIRS = mapOf('(' to ')', '[' to ']', '{' to '}')
         private const val CLOSING_QUOTES = "\"“”»"

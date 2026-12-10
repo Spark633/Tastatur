@@ -374,7 +374,11 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // Cursor woanders hingesetzt: Ergänzen vor einem Wort ist vorbei
-        if (SystemClock.uptimeMillis() - lastOwnInput >= 600) insertAnchor = null
+        if (SystemClock.uptimeMillis() - lastOwnInput >= 600) {
+            insertAnchor = null
+            // Nur ein Zeichen zurück = die App hat das Leerzeichen entfernt: Merker behalten
+            if (newSelStart != newSelEnd || kotlin.math.abs(newSelStart - oldSelStart) > 1) spaceCheck = null
+        }
         trackExternalReplace(newSelStart, newSelEnd)
         handleWordTap(newSelStart, newSelEnd)
         updateAutoCaps()
@@ -971,6 +975,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         if (text == recentClip) recentClip = null // aus der Zwischenablage eingefügt
         captureReplacedSelection()
+        restoreSwallowedSpace(text)
         noteInsertBeforeWord(text)
         activeStyle?.let { style ->
             val isWordChar = text.length == 1 && (text[0].isLetter() || text[0] == '\'')
@@ -1181,6 +1186,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
             // Vorhersage: Wort mit Leerzeichen anhängen
             val chosen = s.slots.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: return
             currentInputConnection?.commitText("$chosen ", 1)
+            rememberSpace()
             learnPair()
             current = null
             suggestionSpace = true
@@ -1219,6 +1225,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText("$chosen ", 1)
         ic.endBatchEdit()
+        rememberSpace()
         forgetDeleted(true)
         learnPair()
         lastCorrection = null
@@ -1280,6 +1287,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     override fun onDelete() {
         own()
+        spaceCheck = null
         smileyColon = false
         smileyFix = false
         suggestionSpace = false
@@ -1378,6 +1386,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     override fun onEnter() {
         own()
+        spaceCheck = null
         smileyColon = false
         smileyFix = false
         saveEmail()
@@ -1434,6 +1443,7 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         if (correctAndCommit(" ")) {
             lastSpaceTime = now
             learnPair()
+            rememberSpace()
             return
         }
         noteWordEnd(word)
@@ -1441,6 +1451,29 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         ic.commitText(" ", 1)
         if (word != null) learnPair()
         lastSpaceTime = now
+        rememberSpace()
+    }
+
+    /**
+     * Manche Suchfelder (z. B. die Google-Suche) entfernen ein Leerzeichen am Ende wieder.
+     * Darum merken, was vor dem Leerzeichen stand: fehlt es beim nächsten Buchstaben, wird es nachgeholt.
+     */
+    private var spaceCheck: String? = null
+
+    private fun rememberSpace() {
+        val before = currentInputConnection?.getTextBeforeCursor(24, 0)?.toString() ?: return
+        spaceCheck = if (before.endsWith(" ") && before.length > 1) before.dropLast(1) else null
+    }
+
+    /** Vor einem Buchstaben/einer Ziffer: wurde das Leerzeichen davor von der App verschluckt? Dann nachholen. */
+    private fun restoreSwallowedSpace(text: String) {
+        val expect = spaceCheck ?: return
+        spaceCheck = null
+        if (text.isEmpty() || !text[0].isLetterOrDigit()) return
+        val ic = currentInputConnection ?: return
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return
+        val before = ic.getTextBeforeCursor(expect.length, 0)?.toString() ?: return
+        if (before == expect) ic.commitText(" ", 1)
     }
 
     override fun onLanguageSwipe(direction: Int) {

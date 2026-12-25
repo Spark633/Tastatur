@@ -975,7 +975,16 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         if (text == recentClip) recentClip = null // aus der Zwischenablage eingefügt
         captureReplacedSelection()
-        restoreSwallowedSpace(text)
+        // Leerzeichen von der App verschluckt: zusammen mit dem Buchstaben in einem Schritt nachholen,
+        // sonst entfernt das Suchfeld es sofort wieder
+        if (swallowedSpace(text) && activeStyle == null) {
+            suggestionSpace = false
+            lastCorrection = null
+            autoSpacePending = false
+            forgetDeleted(false)
+            ic.commitText(" $text", 1)
+            return
+        }
         noteInsertBeforeWord(text)
         activeStyle?.let { style ->
             val isWordChar = text.length == 1 && (text[0].isLetter() || text[0] == '\'')
@@ -1462,18 +1471,23 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
 
     private fun rememberSpace() {
         val before = currentInputConnection?.getTextBeforeCursor(24, 0)?.toString() ?: return
-        spaceCheck = if (before.endsWith(" ") && before.length > 1) before.dropLast(1) else null
+        // Gerade wurde ein Leerzeichen gesetzt. Fehlt es schon jetzt, hat die App es sofort entfernt.
+        spaceCheck = when {
+            before.endsWith(" ") && before.length > 1 -> before.dropLast(1)
+            before.isNotEmpty() && before.last().isLetterOrDigit() -> before
+            else -> null
+        }
     }
 
-    /** Vor einem Buchstaben/einer Ziffer: wurde das Leerzeichen davor von der App verschluckt? Dann nachholen. */
-    private fun restoreSwallowedSpace(text: String) {
-        val expect = spaceCheck ?: return
+    /** Vor einem Buchstaben/einer Ziffer: hat die App das Leerzeichen davor verschluckt? */
+    private fun swallowedSpace(text: String): Boolean {
+        val expect = spaceCheck ?: return false
         spaceCheck = null
-        if (text.isEmpty() || !text[0].isLetterOrDigit()) return
-        val ic = currentInputConnection ?: return
-        if (!ic.getSelectedText(0).isNullOrEmpty()) return
-        val before = ic.getTextBeforeCursor(expect.length, 0)?.toString() ?: return
-        if (before == expect) ic.commitText(" ", 1)
+        if (text.isEmpty() || !text[0].isLetterOrDigit()) return false
+        val ic = currentInputConnection ?: return false
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return false
+        val before = ic.getTextBeforeCursor(expect.length, 0)?.toString() ?: return false
+        return before == expect
     }
 
     override fun onLanguageSwipe(direction: Int) {
@@ -1838,8 +1852,8 @@ class TastaturService : InputMethodService(), KeyboardView.Listener {
     companion object {
         private const val PUNCTUATION = ".,!?;:"
         private const val CHUNK_STOPS = "/\\"
-        /** Zeichen, die nach : oder ; einen Smiley ergeben (keine Buchstaben: „Hinweis: Das“ bleibt). */
-        private const val SMILEY_TAIL = "3)(/\\|*[]'^-"
+        /** Zeichen, die nach : oder ; einen Smiley ergeben (Buchstaben: geht es weiter wie bei „Hinweis: Das“, wird zurückgebaut). */
+        private const val SMILEY_TAIL = "3)(/\\|*[]'^-DPpOo"
         /** Klammern, die automatisch geschlossen werden (( kommt evtl. später wieder raus). */
         private val BRACKET_PAIRS = mapOf('(' to ')', '[' to ']', '{' to '}')
         private const val CLOSING_QUOTES = "\"“”»"
